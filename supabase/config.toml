@@ -1,0 +1,15 @@
+project_id = "pf-buyer-search"
+
+[api]
+enabled = true
+schemas = ["public", "graphql_public"]
+max_rows = 1000
+
+[db]
+major_version = 17
+
+[storage]
+enabled = true
+
+[auth]
+enable_signup = false

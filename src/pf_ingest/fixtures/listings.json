@@ -1,0 +1,49 @@
+[
+  {
+    "source": "demo",
+    "listing_id": "1",
+    "category": "residential",
+    "transaction_type": "sale",
+    "emirate": "Dubai",
+    "title": "Synthetic Apartment",
+    "property_type": "Apartment",
+    "bedrooms": "studio",
+    "price_aed": 650000,
+    "area_sqm": 40,
+    "completion_status": "ready",
+    "gallery": [
+      "night.png",
+      "sun.png"
+    ]
+  },
+  {
+    "source": "demo",
+    "listing_id": "2",
+    "category": "residential",
+    "transaction_type": "sale",
+    "emirate": "Dubai",
+    "title": "Synthetic Villa",
+    "property_type": "Villa",
+    "bedrooms": 5,
+    "price_aed": 6200000,
+    "area_sqm": 420,
+    "completion_status": "off-plan",
+    "gallery": [
+      "sun.png"
+    ]
+  },
+  {
+    "source": "demo",
+    "listing_id": "3",
+    "category": "residential",
+    "transaction_type": "sale",
+    "emirate": "Dubai",
+    "title": "Synthetic Townhouse",
+    "property_type": "Townhouse",
+    "bedrooms": 3,
+    "price_aed": 2400000,
+    "area_sqm": null,
+    "completion_status": null,
+    "gallery": []
+  }
+]

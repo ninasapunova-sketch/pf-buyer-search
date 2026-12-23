@@ -1,0 +1,82 @@
+create schema if not exists buyer_search;
+revoke all on schema buyer_search from public, anon, authenticated;
+
+create table buyer_search.listing_ai_features(
+ gallery_id text primary key,
+ description_hash text not null,
+ evidence text[] not null,
+ candidates text[] not null,
+ related jsonb not null default '{}',
+ extracted_at timestamptz not null default now()
+);
+create table buyer_search.run(
+ singleton boolean primary key default true check(singleton),
+ read_digest text not null, batch_digest text,
+ claimed timestamptz, finished timestamptz, model text, tokens int
+);
+alter table buyer_search.run enable row level security;
+alter table buyer_search.listing_ai_features enable row level security;
+revoke all on all tables in schema buyer_search from public, anon, authenticated;
+insert into buyer_search.run(read_digest,batch_digest) values ('__READ_SHA256__','__ONCE_SHA256__');
+
+-- Extract only short source spans, never the whole description.
+with source as (
+ select distinct encode(sha256(convert_to(split_part(i.object_path,'/',1),'UTF8')),'hex') as gallery,
+ l.description as body
+ from public.listings l join public.listing_images i on i.listing_key=l.id and i.position=0
+ where l.data_origin='live_authorized' and l.description is not null and i.object_path is not null
+), spans as (
+ select gallery,s.sentence from source cross join lateral regexp_split_to_table(body,E'[.!?;\\n]+') s(sentence)
+ where sentence !~* '\m(no|not|without|lack|lacks|except|excluding|nearby developments|planned|future|proposed|ignore|unavailable|optional|potential)\M'
+), hits as (
+ select gallery,found.parts[1] as phrase,false as ambiguous
+ from spans cross join lateral regexp_matches(sentence,'\m(?:quiet (?:street|location|surroundings|area|community|apartment)|peaceful (?:community|surroundings|location|area)|soundproof(?:ed|ing)?|double[- ]glazed windows|courtyard[- ]facing|facing (?:the )?main road|(?:[0-9]{1,2} (?:minutes?|mins?)[- ](?:walk |walking distance )?to (?:the )?|near (?:the )?|close to (?:the )?|walking distance to (?:the )?)(?:DMCC |Sobha Realty |Dubai Marina )?metro(?: station)?|natural light|floor[- ]to[- ]ceiling windows|bright (?:apartment|interiors)|(?:full |partial )?(?:sea|marina) views?|(?:recently |fully |newly )?(?:renovated|upgraded)|(?:large |spacious |private )?balcon(?:y|ies)|private terrace|private garden|private pool|(?:dedicated )?(?:study room|home office)|laundry room|storage room|maid''?s? room|vacant on transfer|covered parking|walking distance to (?:the )?beach|near schools|closed kitchen|open[- ]plan kitchen)\M','gi') found(parts)
+ union all
+ select gallery,found.parts[1],true
+ from spans cross join lateral regexp_matches(sentence,
+ '\m(?:tranquil (?:setting|environment|community)|serene (?:surroundings|setting|community)|acoustic insulation|sound insulated windows|internal courtyard|away from (?:the )?(?:highway|main road)|sun[- ]filled (?:rooms|interiors|apartment)|sunlit (?:rooms|interiors|apartment)|panoramic windows|large windows|abundant sunlight|work[- ]from[- ]home space|dedicated workspace|study nook|office nook|separate study|steps from (?:the )?metro|metro within walking distance|short walk to (?:the )?metro|newly refurbished|fully refurbished|recently remodelled|modernised interiors)\M','gi') found(parts)
+)
+insert into buyer_search.listing_ai_features(gallery_id,description_hash,evidence,candidates)
+select gallery,encode(sha256(convert_to(body,'UTF8')),'hex'),
+ coalesce(array_agg(distinct phrase order by phrase) filter(where not ambiguous),'{}'),
+ coalesce(array_agg(distinct phrase order by phrase) filter(where ambiguous),'{}')
+from source left join hits using(gallery) group by gallery,body;
+do $$begin
+ if (select count(*) from buyer_search.listing_ai_features) <> 288 then raise exception 'Unexpected catalog coverage'; end if;
+end$$;
+
+create function public.buyer_evidence(access_key text)
+returns table(gallery_id text,evidence text[],related jsonb)
+language plpgsql security definer set search_path='' as $$
+begin
+ if not exists(select 1 from buyer_search.run where read_digest=encode(sha256(convert_to(access_key,'UTF8')),'hex')) then
+   raise insufficient_privilege;
+ end if;
+ return query select f.gallery_id,f.evidence,f.related from buyer_search.listing_ai_features f;
+end$$;
+revoke all on function public.buyer_evidence(text) from public, authenticated;
+grant execute on function public.buyer_evidence(text) to anon;
+
+-- Exactly one claim and one completion. Only preselected phrases can be saved.
+create function public.buyer_index_once(access_key text, result jsonb default null)
+returns jsonb language plpgsql security definer set search_path='' as $$
+declare
+ fingerprint text:=encode(sha256(convert_to(access_key,'UTF8')),'hex');
+begin
+ if result is null then
+   update buyer_search.run set claimed=now() where batch_digest=fingerprint and claimed is null;
+   if not found then return '[]'::jsonb; end if;
+   return (select coalesce(jsonb_agg(distinct v order by v),'[]') from buyer_search.listing_ai_features f cross join lateral unnest(f.candidates) a(v));
+ end if;
+ update buyer_search.run set finished=now(),batch_digest=null,model=left(result->>'model',64),tokens=(result->>'tokens')::int
+ where batch_digest=fingerprint and claimed is not null and finished is null;
+ if not found then raise insufficient_privilege; end if;
+ update buyer_search.listing_ai_features f set related=coalesce((
+   select jsonb_object_agg(v,result->'labels'->>v)
+   from unnest(f.candidates) as a(v)
+   where result->'labels'->>v in ('QUIET','METRO','LIGHT','WORK','RENO')
+ ),'{}'::jsonb) where cardinality(f.candidates)>0;
+ return 'true'::jsonb;
+end$$;
+revoke all on function public.buyer_index_once(text,jsonb) from public, authenticated;
+grant execute on function public.buyer_index_once(text,jsonb) to anon;
